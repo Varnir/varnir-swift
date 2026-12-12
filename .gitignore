@@ -1,0 +1,12 @@
+# SwiftPM build output.
+/.build/
+/.swiftpm/
+
+# Copied in by copy-vectors.sh from the Python SDK. Not duplicated in the
+# repo: two copies of the golden vectors would drift, and the whole point is
+# that every implementation is pinned to the same bytes.
+/Tests/VarnirTests/vectors/
+
+# A library: consumers resolve their own graph. Upstream is pinned exactly
+# in Package.swift.
+/Package.resolved
