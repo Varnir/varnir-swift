@@ -115,7 +115,9 @@ extension VarnirClient {
     /// key's (`OrderApproval.needsApproval`, judged from this key and the
     /// identity's state); otherwise signs and posts it. When this client
     /// judged no approval was needed but the gateways refuse with
-    /// APPROVAL_REQUIRED, it raises THAT signed order for approval once.
+    /// APPROVAL_REQUIRED, it raises THAT signed order for approval once. The
+    /// same when one gateway asked for approval and another did not answer: the
+    /// proposal names the same order, so it settles once whatever that one booked.
     public func placeOrder(give: OrderLeg, want: OrderLeg, expireMs: Int64, salt: String? = nil) async throws
         -> PlacedOrder
     {
@@ -127,6 +129,15 @@ extension VarnirClient {
             try await postOrder(signed)
         } catch let error as VarnirError where error.code == .treasuryGated {
             return .awaitingApproval(try await submitOrderProposal(signed))
+        } catch let unknown as VarnirError where (unknown.underlying as? VarnirError)?.code == .treasuryGated {
+            do {
+                return .awaitingApproval(try await submitOrderProposal(signed))
+            } catch let proposal as VarnirError where proposal.code == .outcomeUnknown {
+                throw proposal
+            } catch {
+                // A refused proposal does not settle whether the order is on a book.
+                throw unknown
+            }
         }
         return .posted(signed)
     }

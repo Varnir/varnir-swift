@@ -26,7 +26,7 @@ final class ConformanceTests: XCTestCase {
                 case "transport":
                     nodes.append(OneShotServer.closedPort())
                 case "unreadable":
-                    let server = OneShotServer(status: 502, body: "<html>502</html>")
+                    let server = OneShotServer(status: 502, body: answer["text"].stringValue ?? "<html>502</html>")
                     servers.append(server)
                     nodes.append(server.url)
                 default:
@@ -72,6 +72,13 @@ final class ConformanceTests: XCTestCase {
                     XCTAssertEqual(error.code.rawValue, expected["code"].stringValue, "\(name) code")
                     XCTAssertEqual(error.afterTransportFailure, expected["afterTransportFailure"].boolValue, "\(name) afterTransportFailure")
                     XCTAssertEqual(error.priorUmid, expected["priorUmid"].stringValue, "\(name) priorUmid")
+                    XCTAssertEqual(error.umid, expected["umid"].stringValue, "\(name) umid")
+                    if expected.objectValue?["errors"] != nil {
+                        // null: the node gave no error, so the message is this SDK's own.
+                        let errors = expected["errors"].arrayValue?.compactMap(\.stringValue)
+                        XCTAssertEqual(error.errors, errors ?? [error.message], "\(name) errors")
+                        XCTAssertEqual(error.message, expected["message"].stringValue ?? error.message, "\(name) message")
+                    }
                 }
             default:
                 guard case .failure(let error as VarnirError) = outcome else {
@@ -79,7 +86,45 @@ final class ConformanceTests: XCTestCase {
                     continue
                 }
                 XCTAssertEqual(error.code.rawValue, expected["code"].stringValue, "\(name) code")
+                XCTAssertEqual(error.retryable, expected["retryable"].boolValue, "\(name) retryable")
             }
+        }
+    }
+
+    /// After a lost reply, "already filled" can be about our own fill: a fill
+    /// of the next order would pay twice.
+    func testMarketOrderMatchesTypeScript() async throws {
+        let cases = try XCTUnwrap(try vectors("failover.json")["marketOrders"].arrayValue)
+        XCTAssertFalse(cases.isEmpty, "no cases loaded")
+        for c in cases {
+            let name = c["name"].stringValue!
+            let expected = c["expected"]
+            let script = MarketScript(book: try c["book"].canonicalString, answers: c["answers"].arrayValue ?? [])
+            let gateways = (0..<4).map { "http://node\($0).test" }
+            var options = VarnirClient.Options(identity: RequestVectorTests.identity, privateKey: RequestVectorTests.privateKey)
+            options.gateways = gateways
+            options.swapContract = RequestVectorTests.swap
+            options.transport = HTTPTransport(
+                gateways: gateways, apiBaseURL: nil, timeout: 5, session: nil,
+                exchange: { _, request in try script.exchange(request) })
+            let client = try VarnirClient(options)
+            let give = OrderLeg(chain: c["give"]["chain"].stringValue!, amount: c["give"]["amount"].stringValue!)
+            do {
+                let result = try await client.marketOrder(give: give, wantNetwork: c["wantNetwork"].stringValue!)
+                XCTAssertEqual(expected["outcome"].stringValue, "committed", "\(name): filled \(result.fills)")
+                XCTAssertEqual(result.fills.map(\.umid), [expected["umid"].stringValue], name)
+                XCTAssertEqual(result.fills.map(\.orderHash), [expected["orderHash"].stringValue], name)
+            } catch let error as VarnirError {
+                XCTAssertNotEqual(expected["outcome"].stringValue, "committed", "\(name): \(error)")
+                XCTAssertEqual(error.code.rawValue, expected["code"].stringValue, name)
+                if expected["outcome"].stringValue == "rejection" {
+                    XCTAssertEqual(error.afterTransportFailure, expected["afterTransportFailure"].boolValue, name)
+                    XCTAssertEqual(error.message, expected["message"].stringValue, name)
+                } else {
+                    XCTAssertEqual(error.retryable, expected["retryable"].boolValue, "\(name) retryable")
+                }
+            }
+            XCTAssertEqual(script.calls, Int(expected["calls"].intValue!), "\(name): node calls")
         }
     }
 
@@ -212,5 +257,35 @@ final class GatewayWalk: Transport, @unchecked Sendable {
             throw VarnirError.unreachable("every gateway failed (simulated)")
         }
         return ok(#"{"tokens":{}}"#)
+    }
+}
+
+/// Answers a read with the order book, and each submission with the next
+/// scripted answer.
+private final class MarketScript: @unchecked Sendable {
+    private let lock = NSLock()
+    private let book: String
+    private let answers: [JSONValue]
+    private var next = 0
+
+    init(book: String, answers: [JSONValue]) {
+        self.book = book
+        self.answers = answers
+    }
+
+    var calls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return next
+    }
+
+    func exchange(_ request: Request) throws -> Response {
+        if request.verb == .get { return ok(book) }
+        lock.lock()
+        defer { lock.unlock() }
+        let answer = answers[next]
+        next += 1
+        if answer["kind"].stringValue == "transport" { throw VarnirError.unreachable("connection closed (simulated)") }
+        return ok(try answer["body"].canonicalString)
     }
 }

@@ -82,7 +82,10 @@ extension VarnirClient {
         }
         throw VarnirError.unreachable(
             "none of the \(nodes.count) chain nodes answered (\(last)) - this is a transport failure, NOT an answer, "
-                + "and a write may or may not have landed")
+                + "and a write may or may not have landed"
+        )
+        // Any of them may have committed it and lost the reply.
+        .repeatSafe(!hadTransportFailure)
     }
 
     /// `submitToNodes`, entering at the node chosen by `label` and retrying
@@ -92,10 +95,9 @@ extension VarnirClient {
     /// after a jittered wait, at most four sends in all, then the refusal is
     /// thrown as it is. Resending is safe: a refused transaction did not
     /// commit, and the ledger dedupes a resend of one that did by umid
-    /// ("Transaction Exists"). On a resend, "Transaction Exists" means an
-    /// earlier send is on the ledger and may have committed after all - never
-    /// a clean refusal to edit and send again - so it is marked an unknown
-    /// outcome. A refusal after a transport failure is never retried.
+    /// ("Transaction Exists"). An unknown outcome (`afterTransportFailure`,
+    /// which includes that answer) is never retried: a node may have
+    /// committed it.
     func submitAtEntryNode(_ nodes: [String], label: String, envelope: String) async throws -> LedgerReceipt {
         let ordered = EntryNode.order(nodes, for: EntryNode.tenantLabel(label))
         let attempts = 4
@@ -103,11 +105,7 @@ extension VarnirClient {
         while true {
             do {
                 return try await submitToNodes(ordered, envelope)
-            } catch var error as VarnirError {
-                if attempt > 1, error.message.contains("Transaction Exists"), error.code != .nodeUnreachable {
-                    error.afterTransportFailure = true
-                    throw error
-                }
+            } catch let error as VarnirError {
                 let retry =
                     error.code != .nodeUnreachable && !error.afterTransportFailure
                     && EntryNode.isLockRefusal(error.message) && attempt < attempts

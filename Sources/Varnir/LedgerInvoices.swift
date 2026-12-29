@@ -488,7 +488,14 @@ extension VarnirClient {
             }
         } catch var error as VarnirError {
             // This call claimed a wallet: say which, so the caller can pass it as walletId.
-            if let claimedId = claimedIds.last, error.walletId == nil { error.walletId = claimedId }
+            // The same call again would claim another.
+            if let claimedId = claimedIds.last {
+                if error.walletId == nil { error.walletId = claimedId }
+                error.retryable = false
+            }
+            // The retry token makes the same call safe to repeat: it finds the first call's
+            // invoice, and never claims again.
+            if request.fixedExpireAt != nil { throw error.repeatSafe(true) }
             throw error
         }
     }
@@ -1504,7 +1511,7 @@ extension VarnirClient {
     /// never from the gateway's listing or claim answer. A wallet this call
     /// has just claimed is read again with backoff until the ledger shows
     /// this identity as its owner (AssignOwner returns before every node
-    /// applied it); after the budget it is a retryable `OUTCOME_UNKNOWN`.
+    /// applied it); after the budget it is an `OUTCOME_UNKNOWN` that names the wallet.
     private func invoiceWalletView(_ wallet: Wallet, _ cfg: Chain, claimed: Bool = false, signedBefore: Bool = false)
         async throws
         -> InvoiceWalletView

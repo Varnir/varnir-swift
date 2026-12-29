@@ -13,7 +13,7 @@ let package = Package(
     dependencies: [
         // Exact pin: the golden vectors are re-checked on every upstream
         // bump, so the version cannot move under them.
-        .package(url: "https://github.com/activeledger/SDK-Swift.git", exact: "1.0.2"),
+        .package(url: "https://github.com/activeledger/SDK-Swift.git", exact: "1.2.0"),
         // SHA-256 for the identity hash and HMAC-SHA256 for webhooks.
         // Calling a hash is not implementing cryptography.
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.8.0"),

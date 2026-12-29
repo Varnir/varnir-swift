@@ -231,11 +231,14 @@ extension VarnirClient {
         var refusals: [String] = []
         var planLimit: VarnirError?
         var gated: VarnirError?
+        var unanswered = false
         for answer in await transport.sendAll(request) {
             switch answer {
-            case .success(let response) where response.isSuccess && !isFailureBody(response.body):
+            // Only "ok" says it is booked; anything but "ok" or "fail" (a
+            // proxy's page) says nothing.
+            case .success(let response) where response.isSuccess && hasStatus(response.body, "ok"):
                 return
-            case .success(let response) where response.isSuccess:
+            case .success(let response) where response.isSuccess && hasStatus(response.body, "fail"):
                 // `{"status":"fail"}`: the gateway's open-orders plan cap, or
                 // its approval gate (treasury trading 5.13) - the order needs
                 // a second key's approval first (see `placeOrder`).
@@ -249,14 +252,24 @@ extension VarnirClient {
                 }
                 refusals.append(body["error"].nonEmptyString ?? "order rejected")
             case .success(let response):
+                unanswered = true
                 refusals.append("gateway /order responded \(response.status)")
             case .failure(let error):
+                unanswered = true
                 refusals.append(error.message)
             }
         }
-        if let planLimit { throw planLimit }
-        if let gated { throw gated }
-        throw VarnirError.unreachable("no gateway accepted the order: \(refusals.joined(separator: "; "))")
+        // A gateway that did not answer may have booked the order, so a
+        // refusal from another is the answer only when every one refused.
+        let refusal = planLimit ?? gated
+        if !unanswered, let refusal { throw refusal }
+        let message = unanswered
+            ? "the order may be resting: not every gateway answered. Check your open orders before placing it again. "
+            : "no gateway accepted the order: "
+        // One of them may have booked it; placing it again signs a second order.
+        var error = VarnirError.unreachable(message + refusals.joined(separator: "; ")).repeatSafe(refusals.isEmpty)
+        error.underlying = refusal
+        throw error
     }
 
     /// Asks every gateway to drop one order from its in-memory book now.
@@ -314,7 +327,12 @@ extension VarnirClient {
             taker: identity, takerLeg: takerLeg, minReceive: minReceive,
             maker: OrderSide(maker: signed.order.maker, order: signed.order.raw, sig: signed.sig),
             contract: contract, namespace: namespace, expire: expire())
-        return try await submit(tx, sigKey: identity).umid
+        let umid = try await submit(tx, sigKey: identity).umid
+        if umid.isEmpty {
+            throw VarnirError(
+                code: .outcomeUnknown, message: "The ledger accepted the fill but returned no transaction id to track it by.")
+        }
+        return umid
     }
 
     /// Settles two resting orders against each other, with this client as
@@ -485,9 +503,11 @@ extension VarnirClient {
                 return MarketOrderResult(
                     fills: [(umid, candidate.orderHash)], spentGive: fillWant.description,
                     receivedWant: fillGive.description, unfilledGive: (budget - fillWant).description)
-            } catch let error as VarnirError where error.code == .alreadySettled {
+            } catch let error as VarnirError where error.code == .alreadySettled && !error.afterTransportFailure {
                 // Consumed between the book read and the fill. Try the next
-                // best maker; any OTHER error is real and propagates.
+                // best maker; any OTHER error is real and propagates, and so
+                // does this one after a lost reply: it can be OUR fill that
+                // settled the order, and the next order would be a second payment.
                 sawRaced = true
             }
         }
@@ -532,6 +552,6 @@ private func units(_ amount: String) -> BigUInt { BigUInt(amount) ?? .zero }
 
 /// minigate answers an error path with `{"status":"fail"}` on a 200, so the
 /// status code alone would read that as acceptance.
-private func isFailureBody(_ body: String) -> Bool {
-    (try? JSONValue.parse(body))?["status"] == .string("fail")
+private func hasStatus(_ body: String, _ status: String) -> Bool {
+    (try? JSONValue.parse(body))?["status"] == .string(status)
 }

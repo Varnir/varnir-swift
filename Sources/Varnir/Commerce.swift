@@ -259,10 +259,17 @@ extension VarnirClient {
             {
                 attempt += 1
                 try? await Task.sleep(nanoseconds: UInt64(invoiceWalletRetryDelay * 1e9))
+            } catch let error as VarnirError {
+                // It may have been created; the same call again creates a second one.
+                var error = error.repeatSafe(false)
+                error.walletId = created?.first?.id
+                throw error
             }
         }
         guard let id = doc["id"].stringValue, let path = doc["url"].stringValue else {
-            throw VarnirError.validation("createScannerInvoice: the API accepted the request but returned no invoice to use")
+            var error = VarnirError.validation("createScannerInvoice: the API accepted the request but returned no invoice to use")
+            error.walletId = created?.first?.id
+            throw error
         }
         var base = apiBaseURL ?? ""
         while base.hasSuffix("/") { base.removeLast() }

@@ -308,6 +308,9 @@ public final class VarnirClient: @unchecked Sendable {
             // but the collision is real and its answer is simply the
             // computed id.
             return client
+        } catch let error as VarnirError {
+            // Onboarding the same key again returns the identity it already made.
+            throw error.repeatSafe(true)
         }
     }
 
@@ -396,8 +399,15 @@ public final class VarnirClient: @unchecked Sendable {
     }
 
     func submitEnvelope(_ envelope: JSONObject) async throws -> LedgerReceipt {
-        let (body, hadTransportFailure) = try await transport.submit(envelope.canonicalString)
-        return try readLedgerResponse(body, hadTransportFailure: hadTransportFailure)
+        let answer: (body: String, hadTransportFailure: Bool)
+        do {
+            answer = try await transport.submit(envelope.canonicalString)
+        } catch let error as VarnirError {
+            // Not retryable, whatever a caller's own Transport says: a node may
+            // have committed it and lost the reply.
+            throw error.repeatSafe(false)
+        }
+        return try readLedgerResponse(answer.body, hadTransportFailure: answer.hadTransportFailure)
     }
 
     // MARK: - Reads

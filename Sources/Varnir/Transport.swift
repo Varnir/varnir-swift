@@ -401,7 +401,10 @@ public final class HTTPTransport: Transport, @unchecked Sendable {
         }
         throw VarnirError.unreachable(
             "none of the \(hosts.count) hosts answered / (\(last)) - this is a transport failure, NOT an answer, "
-                + "and a write may or may not have landed")
+                + "and a write may or may not have landed"
+        )
+        // Any of them may have committed it and lost the reply.
+        .repeatSafe(false)
     }
 }
 
@@ -412,6 +415,52 @@ public struct LedgerReceipt: Sendable {
     /// as one of these rather than as an error.
     public let newStreams: [String]
     public let raw: JSONValue
+}
+
+/// The entry node's own answers that do not decide the transaction. Anchored:
+/// a contract's refusal that merely quotes one of them is still a refusal.
+private let notConfirmedPattern = #"^Result not confirmed\b"#
+private let undecidedPattern =
+    #"^(Transaction (Expired|Exists)\b|Could not check whether [0-9a-f]{64} was already accepted\b)"#
+
+/// The umid an undecided answer names: the one the node resent the
+/// transaction under when it says so.
+private func umidNamed(_ error: String) -> String? {
+    firstMatch(#"\(resent as ([0-9a-f]{64})\)$"#, in: error)?[1] ?? firstMatch("[0-9a-f]{64}", in: error)?[0]
+}
+
+/// The rejection for a node's answer in which nothing committed.
+///
+/// Every error is read: an undecided one is the message wherever it is in the
+/// list, so the code is never that of the refusal beside it (a caller would
+/// act on that). The one exception is onboarding's "Stream Name Exists": that
+/// name is taken whatever became of this transaction.
+private func rejection(of answer: JSONValue, hadTransportFailure: Bool) -> VarnirError {
+    let summary = answer["$summary"]
+    let errors = (summary["errors"].arrayValue ?? []).map { item in
+        item.isNull ? "" : item.stringValue ?? (try? item.canonicalString) ?? "\(item)"
+    }
+    let undecided =
+        errors.first { firstMatch(notConfirmedPattern, in: $0) != nil }
+        ?? errors.first { firstMatch(undecidedPattern, in: $0) != nil }
+    var error: VarnirError
+    if let undecided {
+        let exists = errors.first { $0.lowercased().contains("stream name exists") }
+        error = .fromRejection(exists ?? undecided, afterTransportFailure: true)
+        error.umid = umidNamed(undecided)
+        error.errors = errors
+    } else if let first = errors.first {
+        error = .fromRejection(first, afterTransportFailure: hadTransportFailure)
+        error.errors = errors
+    } else {
+        let said =
+            summary.objectValue != nil
+            ? "the ledger answered no commits and no errors"
+            : "the node answered without a result (\(((try? answer.canonicalString) ?? "").prefix(200)))"
+        error = .fromRejection("\(said): the outcome is unknown", afterTransportFailure: true)
+        error.errors = [error.message]
+    }
+    return error
 }
 
 /// Reads a node's answer to a submitted transaction.
@@ -432,18 +481,7 @@ public func readLedgerResponse(_ body: String, hadTransportFailure: Bool) throws
     }
     let summary = parsed["$summary"]
     guard (summary["commit"].intValue ?? 0) > 0 else {
-        let first = summary["errors"][0]
-        if !first.isNull {
-            let reason = try first.stringValue ?? first.canonicalString
-            throw VarnirError.fromRejection(reason, afterTransportFailure: hadTransportFailure)
-        }
-        // Neither a commit nor a reason is not a shape the ledger is known to
-        // produce. Refusing to guess beats reporting a payment either way.
-        var error = VarnirError(code: .contractRejected, message: "the ledger committed nothing and gave no reason")
-        // After an earlier node's transport failure this may be our own commit's
-        // duplicate, like any other refusal: say so.
-        error.afterTransportFailure = hadTransportFailure
-        throw error
+        throw rejection(of: parsed, hadTransportFailure: hadTransportFailure)
     }
     let newStreams = (parsed["$streams"]["new"].arrayValue ?? []).compactMap { $0["id"].nonEmptyString }
     return LedgerReceipt(umid: parsed["$umid"].stringValue ?? "", newStreams: newStreams, raw: parsed)

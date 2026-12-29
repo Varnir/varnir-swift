@@ -1,0 +1,26 @@
+# Test the Swift package when a v* tag is pushed. Nothing is published:
+# Swift Package Manager reads this repository's tags.
+#
+# This repository is a one-way export from the Varnir monorepo: this file is
+# written by the export, and the monorepo's sync workflow pushes the tag.
+# Nothing to set up once; listing the package on the Swift Package Index is
+# optional.
+name: Release check
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # macOS: the package builds with Swift 6.1 tools (Xcode 16.3 or later).
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test --skip NodeRead

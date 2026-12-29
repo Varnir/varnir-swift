@@ -355,6 +355,9 @@ extension VarnirClient {
         {
             // Varnir.Tenants runLeave's exact words for "no record at all".
             return (nil, true)
+        } catch let error as VarnirError {
+            // Leaving again after a leave that did land answers alreadyLeft.
+            throw error.repeatSafe(true)
         }
         if receipt.umid.isEmpty {
             throw VarnirError(

@@ -104,9 +104,11 @@ public struct VarnirError: Error, Equatable, Sendable, CustomStringConvertible, 
     /// The underlying text, kept verbatim. A classifier that discarded it
     /// would leave a caller unable to see what the ledger actually said.
     public var message: String
-    /// True when the same call may later succeed unchanged - transport
-    /// failures only. A contract that refused will refuse the same
-    /// transaction again.
+    /// True when the same call may be made again without checking anything: a
+    /// read nobody answered, or a failure before anything was sent. False on
+    /// `.nodeUnreachable` from a submitted write: a node may have committed it
+    /// and lost the reply, and calling again signs a new transaction, which
+    /// can pay twice.
     public var retryable: Bool
     /// The HTTP status a gateway answered with, when this came from a
     /// status-checked read (`Transport.getChecked`) - `send`'s
@@ -146,15 +148,27 @@ public struct VarnirError: Error, Equatable, Sendable, CustomStringConvertible, 
     /// reply, so this "rejection" may be the next node refusing a duplicate -
     /// the money may already have moved. Treat the outcome as unknown, not as
     /// a clean refusal to edit and retry.
+    ///
+    /// Also true, with no transport failure, for an answer that does not say
+    /// whether the transaction committed: "Result not confirmed",
+    /// "Transaction Expired", "Transaction Exists", "Could not check whether
+    /// ...", no commits with no errors, or a reply with no `$summary`.
     public var afterTransportFailure: Bool
+    /// The transaction to look up, when an undecided answer names it (the new
+    /// umid when the node resent it under one). Not finding it does not prove
+    /// that nothing committed.
+    public var umid: String?
+    /// Every error the node gave with a rejection, in its order. `message` is
+    /// one of them.
+    public var errors: [String] = []
     /// Set only for `.outcomeUnknown`: the transaction that committed.
     public var committedUmid: String?
     /// `createInvoice` only: the next free raw amount on the wallet, set ONLY
     /// where the SDK computed it from an agreed read of the wallet (the
     /// refuse-mode clash). Never parsed from a node's text. Nil everywhere else.
     public var nextFreeAmount: String?
-    /// `createInvoice` only: the wallet this call claimed, when it failed after
-    /// claiming one. Pass it as `walletId` on the retry; never claim again.
+    /// The wallet this call claimed, when it failed after claiming one. It is
+    /// this identity's: use it (`createInvoice`: as `walletId`), never claim again.
     public var walletId: String?
     /// `createInvoice` only, on `.alreadySettled`: the invoice this retry
     /// token already made (paid, cancelled or expired now). A new invoice
@@ -162,7 +176,8 @@ public struct VarnirError: Error, Equatable, Sendable, CustomStringConvertible, 
     public var invoiceId: String?
     /// The error this one was built from, when there was one: the read error
     /// behind a recovery session method's `.nodeUnreachable` (its text is in
-    /// `message` too). Nil everywhere else. Not part of equality: two errors
+    /// `message` too), or the plan cap or approval refusal one gateway gave
+    /// behind `postOrder`'s, when another did not answer. Nil everywhere else. Not part of equality: two errors
     /// whose other fields match compare equal whatever caused them.
     public var underlying: (any Error)? {
         get { underlyingBox.error }
@@ -188,6 +203,14 @@ public struct VarnirError: Error, Equatable, Sendable, CustomStringConvertible, 
 
     public static func unreachable(_ message: String) -> VarnirError {
         VarnirError(code: .nodeUnreachable, message: message)
+    }
+
+    /// Sets `retryable` on a transport failure, for the callers that know
+    /// whether repeating the call is safe. Any other error is unchanged.
+    func repeatSafe(_ safe: Bool) -> VarnirError {
+        var error = self
+        if code == .nodeUnreachable { error.retryable = safe }
+        return error
     }
 
     /// A status-checked gateway read that every gateway answered with a

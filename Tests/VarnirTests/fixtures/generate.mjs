@@ -1,6 +1,6 @@
 // Regenerates the cross-check fixtures from the reference's OWN libraries,
 // so the Swift crypto is checked against them rather than against itself:
-//   npm i @noble/post-quantum@0.7.1 @activeledger/sdk-web@2.6 @scure/bip32 bip39
+//   npm i @noble/post-quantum@0.7.1 @activeledger/sdk-web@2.8 @scure/bip32 bip39
 //   node generate.mjs
 // mldsa-vector.json: noble's ML-DSA-65 key pair from a fixed seed, and a
 // hedged plus a deterministic signature. phrase-vectors.json: the keys the

@@ -112,6 +112,18 @@ wallet check (`checkWallet`, `quoteWalletCheck`, `listWalletChecks`,
 recovery with guardian identities (below) and `leaveTenant`. A webhook
 receiver needs no client: `Webhooks.verifyRequest(secret:body:headers:)`.
 
+### When to call again: `retryable`
+
+`retryable` on an error means the same call may be made again without checking
+anything. It is true on `NODE_UNREACHABLE` from a read, or before anything was
+sent. It is false when a write was submitted and nobody answered: a node may
+have committed it, and calling again signs a new transaction, which can pay
+twice. Check your balance or the ledger first. Three writes stay `true`,
+because repeating them is safe: `onboard`, `leaveTenant`, and
+`createInvoice` with a retry token (`fixedExpireAt`). An error raised after the
+call claimed a wallet is never retryable and names it in `walletId`: use that
+wallet, do not claim another.
+
 ### Social recovery
 
 Guardians are Varnir identities that sign with their own owner key, never
@@ -340,7 +352,7 @@ read back: do not resend it; `committedUmid` says what to check.
 
 Signing, key generation, BIP-39 phrase recovery and canonical JSON all come
 from Activeledger's own Swift SDK, [`SDK-Swift`](https://github.com/activeledger/SDK-Swift)
-(pinned to 1.0.2), with its `ActiveledgerFalcon` add-on for Falcon-512.
+(pinned to 1.2.0), with its `ActiveledgerFalcon` add-on for Falcon-512.
 SHA-256 (the identity hash) and HMAC-SHA256 (webhooks) come from
 [swift-crypto](https://github.com/apple/swift-crypto). What is here is the
 Varnir half: amounts, networks, the error taxonomy, the identity hash, the key

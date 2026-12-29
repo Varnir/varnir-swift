@@ -468,10 +468,11 @@ final class LedgerInvoiceTests: XCTestCase {
         XCTAssertEqual(world.sent.count, 1)
     }
 
-    func testAClaimedWalletThatStaysInvisibleIsRetryableByWalletIdNeverClaimedAgain() async throws {
+    func testAClaimedWalletThatStaysInvisibleIsNotRetryableAndNamesTheWallet() async throws {
         world.lagOwner[W3] = 99
         let e = await assertThrowsVarnir(try await create(newWallet: true))
         XCTAssertEqual(e?.code, .outcomeUnknown)
+        XCTAssertEqual(e?.retryable, false)
         XCTAssertEqual(e?.walletId, W3)
         XCTAssertTrue(world.sent.isEmpty)
         world.lagOwner = [:]
@@ -871,6 +872,7 @@ final class LedgerInvoiceTests: XCTestCase {
             world.loseReply = 1
             let first = await assertThrowsVarnir(try await create(mode: mode, fixed: fixed))
             XCTAssertEqual(first?.code, .nodeUnreachable)
+            XCTAssertEqual(first?.retryable, true)
             XCTAssertEqual(world.sent.count, 1)
             XCTAssertEqual(world.openIndex(W1).count, 1)
 
@@ -1648,9 +1650,9 @@ final class LedgerInvoiceTests: XCTestCase {
         XCTAssertTrue(e?.message.contains(signedNote) == true)
     }
 
-    // MARK: - A reasonless refusal after a transport failure
+    // MARK: - An answer with no commits and no errors
 
-    func testANoReasonRefusalAfterATransportFailureIsMarkedSo() {
+    func testANoReasonAnswerIsAnUnknownOutcomeWithOrWithoutATransportFailure() {
         let body = #"{"$summary":{"commit":0}}"#
         for after in [false, true] {
             do {
@@ -1658,7 +1660,7 @@ final class LedgerInvoiceTests: XCTestCase {
                 XCTFail("expected a refusal")
             } catch let error as VarnirError {
                 XCTAssertEqual(error.code, .contractRejected)
-                XCTAssertEqual(error.afterTransportFailure, after)
+                XCTAssertTrue(error.afterTransportFailure)
             } catch { XCTFail("\(error)") }
         }
     }
