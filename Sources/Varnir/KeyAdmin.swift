@@ -135,6 +135,7 @@ extension VarnirClient {
             try await checkKeyExpire(expire, publicKey: onWire)
             add["expire"] = .string(expire)
         }
+        try refuseOwnerKey(onWire)
         for (asset, rule) in policy?.rules ?? [] where rule.periodCap != nil && rule.windowMs == nil {
             throw VarnirError.validation(
                 "addKey: policy rule '\(asset)' sets periodCap without windowMs. A rolling-window cap needs its window "
@@ -183,6 +184,18 @@ extension VarnirClient {
             "$i": .object(JSONObject(["owner": .object(owner)])), "$expire": .integer(self.expire()),
         ])
         return try await submit(tx, sigKey: identity).umid
+    }
+
+    /// Refuses an add that names this identity's owner key: adding a key that is
+    /// already attached REPLACES it. Only the owner key can sign a key change,
+    /// so the key signing this one is the owner's too.
+    func refuseOwnerKey(_ onWire: String) throws {
+        let own = try Keys.onWirePublicKey(publicKey).publicKey
+        if try Keys.computeIdentity(onWire) == identity || Keys.samePublicKey(own, onWire) {
+            throw VarnirError.validation(
+                "addKey: that is this identity's own stake-100 owner key. Adding it would replace it with a lesser "
+                    + "key, and nothing could re-key the identity again.")
+        }
     }
 
     /// Client-side fail-fast for `expire`, mirroring Varnir.Keys' own

@@ -1126,6 +1126,7 @@ public final class VarnirClient: @unchecked Sendable {
         try Keys.requireVarnirType(keyType, "addKey")
         let contract = try requireContract(keysContract, "keysContract", "addKey")
         let (_, onWire) = try Keys.onWirePublicKey(publicKey)
+        try refuseOwnerKey(onWire)
         let tx = Transactions.addKey(
             identity: identity, publicKey: onWire, keyType: keyType, contract: contract, namespace: namespace,
             expire: expire())

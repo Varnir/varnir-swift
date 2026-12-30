@@ -338,6 +338,28 @@ final class WaveOneBehaviourTests: XCTestCase {
         XCTAssertFalse(t.captured.contains { $0.verb == .post }, "nothing was submitted")
     }
 
+    /// Adding an attached key replaces it, so this would leave the identity
+    /// with no owner. The key the identity was computed from is the owner's,
+    /// and so is the key that signs the change (`R.ownWireKey`).
+    func testAddKeyRefusesTheOwnerKeyInEveryRole() async throws {
+        let (signer, sent) = try R.makeClient { _ in ok(Self.committed()) }
+        let founded = try Keys.computeIdentity(R.publicKey)
+        let (founder, founderSent) = try R.makeClient({ _ in ok(Self.committed()) }) { $0.identity = founded }
+        for (client, key) in [
+            (signer, R.ownWireKey), (signer, String(R.ownWireKey.dropFirst(2)).uppercased()), (founder, R.publicKey),
+        ] {
+            var errors = [await assertThrowsVarnir(try await client.addKey(publicKey: key, keyType: .secp256k1))]
+            for role in [KeyRole.proposer, .dual, .verifier, .readonly, .offledger] {
+                errors.append(await assertThrowsVarnir(try await client.addKey(publicKey: key, role: role)))
+            }
+            for error in errors {
+                XCTAssertEqual(error?.code, .validation)
+                XCTAssertTrue(error?.message.contains("own stake-100 owner key") ?? false, "\(String(describing: error))")
+            }
+        }
+        XCTAssertTrue(sent.captured.isEmpty && founderSent.captured.isEmpty, "nothing was sent")
+    }
+
     func testAddKeyWithAnExpireCarriesItOnTheAuthority() async throws {
         let (client, t) = try R.makeClient { request in
             if request.path.hasSuffix("%3Astream") { return ok(R.ownerMeta) }
